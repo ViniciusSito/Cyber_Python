@@ -1,0 +1,8 @@
+[ARQUIVO FICTICIO - LAB SEGURANCA DEFENSIVA]
+Segundo arquivo de exemplo, usado para mostrar o processamento em lote.
+
+Ata fictícia de reunião - Comitê de Continuidade de Negócios
+1. Revisar a política de backup 3-2-1-1-0 (3 cópias, 2 mídias, 1 fora do site,
+   1 imutável/offline, 0 erros no teste de restauração).
+2. Agendar teste trimestral de restauração do servidor SRV-ARQ-01 (simulado).
+3. Reforçar treinamento de conscientização contra phishing.

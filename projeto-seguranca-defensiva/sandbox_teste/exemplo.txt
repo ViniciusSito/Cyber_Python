@@ -1,0 +1,11 @@
+[ARQUIVO FICTICIO - LAB SEGURANCA DEFENSIVA]
+Este arquivo existe apenas para o laboratório de criptografia simétrica.
+Nenhum dado aqui é real: nomes, valores e registros foram inventados.
+
+Relatório fictício de inventário - Empresa Exemplo Ltda.
+- Estação: WS-LAB-001 | Responsável: Fulano de Tal | Setor: Financeiro
+- Estação: WS-LAB-002 | Responsável: Beltrana Souza | Setor: RH
+- Servidor: SRV-ARQ-01 | Função: compartilhamento de arquivos (simulado)
+
+Observação: a primeira linha acima é o marcador exigido pelo script.
+Arquivos sem esse marcador são recusados pela trava de segurança.
