@@ -23,6 +23,16 @@ Repositório educacional de **Blue Team** que reúne três frentes:
   - [4.2 Pontos de observação e por que interessam à detecção](#42-pontos-de-observação-e-por-que-interessam-à-detecção)
   - [4.3 Monitoramento legítimo x malicioso](#43-monitoramento-legítimo-x-malicioso)
   - [4.4 IoCs e sinais comportamentais usados por antivírus e EDR](#44-iocs-e-sinais-comportamentais-usados-por-antivírus-e-edr)
+- [5. Controles preventivos e detectivos](#5-controles-preventivos-e-detectivos)
+  - [5.1 Visão geral](#51-visão-geral)
+  - [5.2 EDR e antivírus](#52-edr-e-antivírus)
+  - [5.3 Firewall e segmentação de rede](#53-firewall-e-segmentação-de-rede)
+  - [5.4 Sandboxing](#54-sandboxing)
+  - [5.5 Princípio do menor privilégio](#55-princípio-do-menor-privilégio)
+  - [5.6 Autenticação multifator (MFA)](#56-autenticação-multifator-mfa)
+  - [5.7 Conscientização contra engenharia social](#57-conscientização-contra-engenharia-social)
+  - [5.8 Backups imutáveis e resposta a incidentes](#58-backups-imutáveis-e-resposta-a-incidentes)
+- [6. Referências](#6-referências)
 
 ---
 
@@ -325,3 +335,112 @@ level: medium
 ```
 
 Uma regra isolada gera falsos positivos; o valor está na **correlação** (ex.: Run key + processo sem janela + hook global + beaconing no mesmo processo).
+
+---
+
+## 5. Controles preventivos e detectivos
+
+### 5.1 Visão geral
+
+Nenhum controle isolado basta: a estratégia é **defesa em profundidade**, em que cada camada cobre a falha da anterior. Controles **preventivos** reduzem a chance de a ameaça agir; controles **detectivos** reduzem o tempo até alguém perceber; controles **corretivos** reduzem o impacto. A tabela mapeia cada controle às funções do [NIST CSF 2.0](https://www.nist.gov/cyberframework) e às duas ameaças estudadas aqui.
+
+| Controle | Tipo | Função NIST CSF 2.0 | Contra sequestro de dados | Contra captura de teclado |
+| --- | --- | --- | --- | --- |
+| EDR / antivírus | preventivo e detectivo | Proteger, Detectar, Responder | bloqueia cifragem em massa e apagamento de cópias de sombra | detecta hook global por processo oculto |
+| Firewall e segmentação | preventivo | Proteger | limita o movimento lateral até servidores e backups | filtragem de saída corta a exfiltração |
+| Sandboxing | preventivo e detectivo | Proteger, Detectar | detona anexos antes de chegarem ao usuário | revela comportamento antes da execução real |
+| Menor privilégio | preventivo | Proteger | sem admin, não há como apagar cópias de sombra nem instalar serviços | sem admin, não há driver de filtro nem injeção em processos elevados |
+| MFA resistente a phishing | preventivo | Proteger | dificulta o acesso inicial via credencial vazada | senha capturada deixa de bastar |
+| Conscientização | preventivo e detectivo | Governar, Proteger | menos cliques em anexos maliciosos | usuários reportam comportamento estranho |
+| Backups imutáveis | corretivo | Recuperar | restaura sem negociar com o atacante | não se aplica |
+| SIEM e centralização de logs | detectivo | Detectar | correlaciona sinais espalhados entre hosts | correlaciona Run key, hook e beaconing |
+
+### 5.2 EDR e antivírus
+
+- **Antivírus tradicional** compara assinaturas (hashes, padrões, regras YARA): eficiente contra ameaças conhecidas, frágil contra variantes novas.
+- **EDR (Endpoint Detection and Response)** registra telemetria contínua (processos, rede, registro, arquivos), detecta por comportamento e permite **responder**: isolar o host da rede, encerrar a árvore de processos e coletar evidências.
+- **Proteção contra adulteração** (*tamper protection*): impede que um processo, mesmo como administrador, desligue o agente.
+- **Regras de redução da superfície de ataque** ([ASR, no Microsoft Defender](https://learn.microsoft.com/defender-endpoint/attack-surface-reduction-rules-reference)): bloqueiam, por exemplo, processos filhos do Office e executáveis vindos de e-mail.
+- **Acesso controlado a pastas** ([Controlled Folder Access](https://learn.microsoft.com/defender-endpoint/controlled-folders)): só aplicativos confiáveis podem alterar pastas protegidas, uma barreira direta contra cifragem em massa.
+- **Arquivos-isca** (*canary files*): qualquer alteração neles dispara alerta imediato.
+
+### 5.3 Firewall e segmentação de rede
+
+- **Negar por padrão** conexões de entrada e expor serviços administrativos (RDP, SSH, SMB) só por VPN com MFA ou bastion.
+- **Filtrar a saída** (*egress filtering*) com proxy e filtragem de DNS: um keylogger que não alcança seu servidor de comando e controle não exfiltra nada.
+- **Segmentar** por função (estações, servidores, backup, OT/IoT) em VLANs com regras entre elas. Estações de trabalho raramente precisam falar SMB ou RDP umas com as outras.
+- **Isolar a rede de backup**: o servidor de backup não deve ser alcançável a partir das estações.
+- **Zero Trust** ([NIST SP 800-207](https://csrc.nist.gov/pubs/sp/800/207/final)): cada acesso é autenticado e autorizado com base em identidade, dispositivo e contexto, não pela localização na rede.
+
+### 5.4 Sandboxing
+
+- **Detonação de anexos e links**: gateways de e-mail executam arquivos suspeitos em ambiente controlado e observam o comportamento antes de entregá-los.
+- **Isolamento de aplicativos**: navegadores e leitores de PDF rodam abas e documentos em processos de baixo privilégio.
+- **Ambientes de análise**: [Windows Sandbox](https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/) e máquinas virtuais com snapshots permitem analisar artefatos sem risco ao host. É o ambiente recomendado até para este laboratório.
+- **Limitação**: malwares evasivos tentam detectar a sandbox e esperar. Por isso a sandbox complementa o EDR, não o substitui.
+
+### 5.5 Princípio do menor privilégio
+
+- Usuários do dia a dia **sem administrador local**; contas administrativas separadas e usadas só quando necessário (*tiering*).
+- Senha de administrador local única por máquina e rotacionada automaticamente ([Windows LAPS](https://learn.microsoft.com/windows-server/identity/laps/laps-overview)), o que impede o reaproveitamento lateral de uma mesma senha.
+- Acesso privilegiado **sob demanda e com prazo** (*Just-in-Time* / *Just Enough Administration*).
+- **Lista de aplicativos permitidos** (App Control for Business/WDAC ou AppLocker): binários fora da lista, como um executável em `%APPDATA%`, simplesmente não rodam.
+- **UAC** ativo e *Secure Desktop* habilitado para os prompts de elevação.
+- Contas de serviço com permissões mínimas e sem login interativo.
+
+### 5.6 Autenticação multifator (MFA)
+
+- MFA faz com que uma senha capturada (por keylogger, phishing ou vazamento) **não seja suficiente** para entrar.
+- Os fatores não são equivalentes: SMS e códigos de uso único podem ser interceptados ou repassados por páginas falsas. Notificações *push* sofrem com ataques de fadiga, mitigados com correspondência de número.
+- **Prefira MFA resistente a phishing**: chaves de segurança FIDO2 e [passkeys](https://fidoalliance.org/passkeys/) vinculam a autenticação ao domínio legítimo e não expõem segredo digitável.
+- Combine com **acesso condicional**: dispositivo gerenciado, localização e risco da sessão.
+- Gerenciadores de senha com preenchimento automático reduzem a digitação de senhas e recusam preencher em domínios falsos.
+
+### 5.7 Conscientização contra engenharia social
+
+- **Simulações de phishing** periódicas e educativas, sem caráter punitivo; a métrica principal é a **taxa de reporte**, não só a de clique.
+- **Botão de reporte** no cliente de e-mail, com retorno rápido do time de segurança.
+- **Verificação por canal alternativo** para pedidos de pagamento, troca de dados bancários ou redefinição de MFA (golpes de BEC, *vishing* e falso suporte técnico).
+- Treinamento contextual sobre *pretexting*, QR codes maliciosos (*quishing*), anexos com macro e "atualizações" falsas de navegador.
+- Cultura de "na dúvida, reporte": o usuário vira um sensor de detecção, não o elo fraco.
+
+### 5.8 Backups imutáveis e resposta a incidentes
+
+- Aplicar a regra **3-2-1-1-0** e a imutabilidade descritas em [3.7](#37-do-laboratório-ao-incidente-real).
+- Manter um **plano de resposta a incidentes** testado ([NIST SP 800-61r3](https://csrc.nist.gov/pubs/sp/800/61/r3/final)): quem decide, como isolar, como comunicar (incluindo a ANPD, quando houver dados pessoais) e como restaurar.
+- Fazer **exercícios de mesa** (*tabletop*) simulando um cenário de sequestro de dados como o deste laboratório.
+- Seguir o checklist do [#StopRansomware Guide da CISA](https://www.cisa.gov/stopransomware/ransomware-guide) para prevenção e resposta.
+
+---
+
+## 6. Referências
+
+**Criptografia**
+
+- [Especificação do formato Fernet](https://github.com/fernet/spec/blob/master/Spec.md)
+- [Documentação do Fernet na biblioteca `cryptography`](https://cryptography.io/en/latest/fernet/)
+
+**Entrada de teclado e isolamento no Windows**
+
+- [Microsoft: About Keyboard Input](https://learn.microsoft.com/windows/win32/inputdev/about-keyboard-input)
+- [Microsoft: About Hooks](https://learn.microsoft.com/windows/win32/winmsg/about-hooks)
+- [Microsoft: Mandatory Integrity Control](https://learn.microsoft.com/windows/win32/secauthz/mandatory-integrity-control)
+
+**Detecção e inteligência de ameaças**
+
+- [MITRE ATT&CK: T1056.001 Keylogging](https://attack.mitre.org/techniques/T1056/001/), [T1486 Data Encrypted for Impact](https://attack.mitre.org/techniques/T1486/), [T1490 Inhibit System Recovery](https://attack.mitre.org/techniques/T1490/)
+- [Sysmon (Sysinternals)](https://learn.microsoft.com/sysinternals/downloads/sysmon)
+- [Projeto Sigma](https://github.com/SigmaHQ/sigma)
+- [David Bianco: The Pyramid of Pain](https://detect-respond.blogspot.com/2013/03/the-pyramid-of-pain.html)
+
+**Frameworks e guias**
+
+- [NIST Cybersecurity Framework 2.0](https://www.nist.gov/cyberframework)
+- [NIST SP 800-61r3: Incident Response Recommendations](https://csrc.nist.gov/pubs/sp/800/61/r3/final)
+- [NIST SP 800-207: Zero Trust Architecture](https://csrc.nist.gov/pubs/sp/800/207/final)
+- [CISA: #StopRansomware Guide](https://www.cisa.gov/stopransomware/ransomware-guide)
+
+**Legislação brasileira**
+
+- [Lei 12.737/2012 (crimes informáticos)](https://www.planalto.gov.br/ccivil_03/_ato2011-2014/2012/lei/l12737.htm)
+- [Lei 13.709/2018 (LGPD)](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm)
