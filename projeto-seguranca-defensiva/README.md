@@ -18,6 +18,11 @@ Repositório educacional de **Blue Team** que reúne três frentes:
   - [3.5 Travas de segurança](#35-travas-de-segurança)
   - [3.6 Capturas de tela](#36-capturas-de-tela)
   - [3.7 Do laboratório ao incidente real](#37-do-laboratório-ao-incidente-real)
+- [4. Análise conceitual: monitoramento de entrada e detecção](#4-análise-conceitual-monitoramento-de-entrada-e-detecção)
+  - [4.1 Como o sistema operacional processa o teclado](#41-como-o-sistema-operacional-processa-o-teclado)
+  - [4.2 Pontos de observação e por que interessam à detecção](#42-pontos-de-observação-e-por-que-interessam-à-detecção)
+  - [4.3 Monitoramento legítimo x malicioso](#43-monitoramento-legítimo-x-malicioso)
+  - [4.4 IoCs e sinais comportamentais usados por antivírus e EDR](#44-iocs-e-sinais-comportamentais-usados-por-antivírus-e-edr)
 
 ---
 
@@ -193,3 +198,130 @@ A cifragem em si ([T1486](https://attack.mitre.org/techniques/T1486/)) é a últ
 Backup recupera a **disponibilidade**, mas não desfaz um vazamento. Como muitos grupos copiam os dados antes de cifrar (dupla extorsão), a confidencialidade depende de outros controles: segmentação, filtragem de saída, DLP e criptografia em repouso.
 
 **Sinais de cifragem em massa que um EDR observa:** muitas escritas seguidas de renomeação em pouco tempo; arquivos com entropia próxima de 8 bits/byte substituindo documentos; execução de `vssadmin delete shadows`, `wbadmin delete catalog` ou `bcdedit /set recoveryenabled no`; alteração de arquivos-isca (*honeyfiles/canary files*) espalhados em compartilhamentos.
+
+---
+
+## 4. Análise conceitual: monitoramento de entrada e detecção
+
+> Seção **somente teórica**. Não há (e não haverá) código de captura de teclado neste repositório. O objetivo é entender o caminho do dado para saber **onde e como detectar** abusos, na mesma linha da técnica [T1056.001 (Input Capture: Keylogging)](https://attack.mitre.org/techniques/T1056/001/) do MITRE ATT&CK.
+
+### 4.1 Como o sistema operacional processa o teclado
+
+```mermaid
+flowchart TD
+    tecla["Tecla pressionada: scancode"] --> portDriver["Driver de porta: kbdhid.sys (USB) ou i8042prt.sys (PS/2)"]
+    portDriver --> filtros["Drivers de filtro opcionais"]
+    filtros --> classe["Driver de classe: kbdclass.sys"]
+    classe --> rit["Raw Input Thread (win32k)"]
+    rit --> hooksLL["Hooks de baixo nível registrados são notificados"]
+    hooksLL --> fila["Fila de mensagens da thread com a janela em foco"]
+    fila --> app["Aplicativo: WM_KEYDOWN, WM_KEYUP e WM_CHAR"]
+```
+
+**Windows**
+
+1. O teclado envia um *scancode* (relatório HID no USB ou byte na porta PS/2).
+2. O driver de porta entrega o evento ao driver de classe `kbdclass.sys`. Drivers de filtro podem se encaixar nessa pilha, o que é legítimo para remapeamento de teclas e alguns produtos de segurança, mas exige privilégio de kernel.
+3. A *Raw Input Thread* (RIT), no subsistema `win32k`, converte o scancode em *virtual-key code* e decide a qual fila de mensagens entregá-lo: a da thread dona da janela em foco.
+4. Antes de o evento entrar na fila da thread, os hooks de teclado de baixo nível registrados na mesma área de trabalho (*desktop*) são notificados.
+5. O aplicativo recebe `WM_KEYDOWN`/`WM_KEYUP`, e `TranslateMessage` gera `WM_CHAR` com o caractere final, já considerando o layout (ABNT2, US etc.).
+
+Barreiras nativas importantes:
+
+- **UIPI (User Interface Privilege Isolation)**: dentro do [Mandatory Integrity Control](https://learn.microsoft.com/windows/win32/secauthz/mandatory-integrity-control), impede que um processo de integridade menor envie mensagens ou injete hooks em processos de integridade maior.
+- **Secure Desktop**: o prompt do UAC e a tela de Ctrl+Alt+Del rodam em uma área de trabalho separada, fora do alcance dos hooks da área de trabalho do usuário.
+- **Isolamento de sessão e de desktop**: hooks globais alcançam apenas a área de trabalho e a sessão interativa em que o processo roda.
+
+**Linux**
+
+- O subsistema `input` do kernel expõe eventos em `/dev/input/event*` (evdev). Ler esses arquivos exige root ou pertencer ao grupo `input`. Esse acesso é, portanto, um sinal relevante.
+- No **X11**, qualquer cliente conectado ao servidor gráfico consegue observar a entrada global, uma fraqueza histórica de projeto.
+- No **Wayland**, o compositor entrega eventos só ao cliente em foco. O isolamento é nativo, e a captura global depende de portais com consentimento.
+
+**macOS**
+
+- Interceptar eventos (*event taps*) exige a permissão **Monitoramento de Entrada** ou **Acessibilidade**, concedida pelo usuário via TCC (Transparency, Consent and Control) em Ajustes do Sistema.
+- Campos de senha ativam o *Secure Input*, que bloqueia a observação por outros processos enquanto o campo está em foco.
+
+**Mobile**: no Android, os *Accessibility Services* (feitos para leitores de tela) são o vetor mais abusado por trojans bancários, por isso o sistema exige ativação manual e exibe alertas.
+
+### 4.2 Pontos de observação e por que interessam à detecção
+
+Os mesmos mecanismos atendem software legítimo e malicioso. A tabela lista o que **defensores monitoram**, sem detalhes de implementação:
+
+| Mecanismo (Windows) | Uso legítimo comum | Por que interessa à detecção |
+| --- | --- | --- |
+| Hook global de baixo nível (`SetWindowsHookEx` com `WH_KEYBOARD_LL`) | atalhos globais, gravadores de macro, acessibilidade | API clássica de keyloggers; EDRs registram quem instala hooks globais e se o processo tem janela visível |
+| Consulta repetida do estado das teclas (`GetAsyncKeyState`) | jogos e apps que verificam teclas modificadoras | consulta em laço de alta frequência por processo em segundo plano é anômala |
+| Raw Input com recebimento em segundo plano (`RegisterRawInputDevices` com `RIDEV_INPUTSINK`) | jogos, periféricos especiais | receber entrada sem foco, vindo de processo sem interface, é suspeito |
+| Driver de filtro de teclado | remapeamento, produtos corporativos | exige kernel; driver sem assinatura ou vulnerável (BYOVD) é alerta grave |
+| Extensões e scripts no navegador | gerenciadores de senha, autocompletar | extensão com permissão de "ler e alterar dados em todos os sites" pode capturar formulários (*form grabbing*) |
+| Interceptação de APIs de credenciais ([T1056.004](https://attack.mitre.org/techniques/T1056/004/)) | raramente legítima fora de produtos de segurança | injeção em processos de login ou do navegador para ler senhas antes da cifragem TLS |
+
+### 4.3 Monitoramento legítimo x malicioso
+
+A diferença raramente está na API, e sim no **contexto**: consentimento, transparência, finalidade e destino dos dados.
+
+| Critério | Ferramenta legítima | Ferramenta maliciosa |
+| --- | --- | --- |
+| Consentimento | usuário informado; política corporativa escrita; base legal (LGPD) | oculta do usuário |
+| Implantação | MDM, GPO ou instalador padrão, por equipe autorizada | anexo de phishing, *loader*, *crack* de software |
+| Origem do binário | assinado por fornecedor conhecido, em `Program Files` | sem assinatura ou com certificado roubado, em `%APPDATA%`/`%TEMP%` |
+| Visibilidade | aparece em Aplicativos instalados, tem ícone e documentação | sem janela, nome imitando processo do sistema (ex.: `svch0st.exe`) |
+| Escopo da coleta | mínimo necessário (ex.: só aplicativos corporativos) | tudo, inclusive senhas, mensagens e área de transferência |
+| Destino dos dados | servidor corporativo documentado, com retenção definida | servidor de comando e controle (C2), webhook, bot de mensageiro ou e-mail descartável |
+| Persistência | serviço documentado, removível pelo desinstalador | chave Run, tarefa agendada ou injeção em outro processo, feitas de forma furtiva |
+| Proteção | integra-se ao EDR, que o reconhece por assinatura e exceção documentada | tenta desativar ou contornar o antivírus |
+
+### 4.4 IoCs e sinais comportamentais usados por antivírus e EDR
+
+**IoC x IoA.** *Indicadores de comprometimento* (IoCs) são artefatos: hash, domínio, IP, caminho, chave de registro. *Indicadores de ataque* (IoAs) são comportamentos. Pela [Pirâmide da Dor](https://detect-respond.blogspot.com/2013/03/the-pyramid-of-pain.html), trocar um hash custa quase nada ao atacante, enquanto mudar o comportamento (TTPs) custa caro. Por isso os EDRs modernos priorizam comportamento.
+
+**Sinais estáticos (antes da execução)**
+
+- Tabela de importações que combina APIs de hook ou consulta de teclado com APIs de rede, área de transferência e captura de tela.
+- Seções com entropia alta (empacotadores, ofuscação, [T1027](https://attack.mitre.org/techniques/T1027/)).
+- Strings típicas de registro de teclas (nomes como `[ENTER]`, `[BACKSPACE]`) e de títulos de janela.
+- Ausência de assinatura digital ou assinatura revogada; regras YARA de famílias conhecidas.
+
+**Sinais comportamentais (em execução)**
+
+- Processo **sem janela visível** instalando hook global de teclado.
+- Escrita periódica de pequenos arquivos em pasta gravável pelo usuário (`%APPDATA%`, `%TEMP%`).
+- Persistência criada logo após a primeira execução: chave Run ([T1547.001](https://attack.mitre.org/techniques/T1547/001/)) ou tarefa agendada ([T1053.005](https://attack.mitre.org/techniques/T1053/005/)).
+- Injeção em processos de navegador ou de login ([T1055](https://attack.mitre.org/techniques/T1055/)).
+- Conexões periódicas e regulares (*beaconing*) para domínio recém-registrado, IP sem reputação ou serviço web usado como canal de exfiltração ([T1041](https://attack.mitre.org/techniques/T1041/), [T1567](https://attack.mitre.org/techniques/T1567/)).
+- Nome ou caminho imitando componentes do sistema ([T1036](https://attack.mitre.org/techniques/T1036/)).
+- Árvore de processos incomum: documento do Office ou script abrindo um executável recém-gravado.
+
+**Fontes de telemetria**
+
+| Fonte | Eventos úteis |
+| --- | --- |
+| [Sysmon](https://learn.microsoft.com/sysinternals/downloads/sysmon) | 1 criação de processo, 3 conexão de rede, 7 DLL carregada, 8 `CreateRemoteThread`, 10 acesso a processo, 11 arquivo criado, 13 valor de registro definido |
+| Log de Segurança do Windows | 4688 criação de processo (com linha de comando), 4698 tarefa agendada criada |
+| ETW e AMSI | telemetria de kernel/usuário consumida pelo EDR; inspeção de scripts (PowerShell, VBA) antes da execução |
+| EDR | correlação de tudo acima na árvore de processos, com resposta automática (isolar host, encerrar processo) |
+
+**Exemplo ilustrativo de regra de detecção** ([formato Sigma](https://github.com/SigmaHQ/sigma)): persistência em chave Run apontando para pasta gravável pelo usuário, um padrão comum em keyloggers e *stealers*.
+
+```yaml
+title: Persistência em chave Run apontando para pasta gravável pelo usuário
+status: experimental
+logsource:
+  product: windows
+  category: registry_set
+detection:
+  chave_run:
+    TargetObject|contains: '\Software\Microsoft\Windows\CurrentVersion\Run'
+  caminho_suspeito:
+    Details|contains:
+      - '\AppData\Roaming\'
+      - '\AppData\Local\Temp\'
+  condition: chave_run and caminho_suspeito
+falsepositives:
+  - Aplicativos legítimos instalados por usuário (ex.: alguns comunicadores)
+level: medium
+```
+
+Uma regra isolada gera falsos positivos; o valor está na **correlação** (ex.: Run key + processo sem janela + hook global + beaconing no mesmo processo).
