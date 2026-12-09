@@ -1,0 +1,14 @@
+# Ambiente virtual e caches do Python (cada pessoa recria localmente)
+.venv/
+__pycache__/
+*.pyc
+
+# Artefatos gerados pelo laboratório dentro do sandbox.
+# Só os arquivos fictícios de entrada (*.txt com marcador) vão para o repositório;
+# o que o script produz é recriado a cada execução.
+sandbox_teste/*.enc
+sandbox_teste/*.restaurado.txt
+sandbox_teste/AVISO_SIMULACAO.txt
+
+# A chave é didática, mas o hábito correto é nunca versionar material criptográfico.
+sandbox_teste/*.key
